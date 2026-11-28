@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Senkuro Smart Auto-Trade & Bank Assistant v64.0
+Senkuro Smart Auto-Trade & Bank Assistant v65.0
 -----------------------------------------------
 - Рабочее окно авто-обменов: 09:00–18:00 по Киеву (ZoneInfo("Europe/Kyiv"), авто зимнее/летнее время).
 - Ультра-экономный расход украинского резидентского прокси (< 0.5 МБ/день):
@@ -54,7 +54,7 @@ socket.getaddrinfo = _ipv4_only_getaddrinfo
 # 1. КОНФИГУРАЦИЯ
 # ==============================================================================
 
-APP_VERSION_TAG = "v64.0"
+APP_VERSION_TAG = "v65.0"
 APP_HEADER_VERSION = "2.2.1"
 GRAPHQL_API_URL = "https://api.senkuro.com/graphql"
 
@@ -1166,7 +1166,7 @@ async def send_profitable_card_to_bank(card_id: str) -> None:
 
 
 async def check_and_notify_new_profitable_cards(my_data: dict[str, Any]) -> None:
-    """Тихий режим v64.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
+    """Тихий режим v65.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
     BANK_PENDING_CARDS.clear()
     for p_it in my_data["profitable"]:
         cid = p_it["cardId"]
@@ -1185,7 +1185,7 @@ def _build_profitable_combo_blueprints(
     usage_today: Counter,
 ) -> list[dict[str, Any]]:
     """
-    Математический оптимизатор v64.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
+    Математический оптимизатор v65.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
       1) 2×R + 1×(R-1)  [cost=2.92, цели >= 3.20 -> профит +0.28..+1.08, 3 карты за дорогую цель вроде 3.60!]
       2) 1×R + 1×(R-1)  [cost=1.67, цели 2.00–2.99 -> профит +0.33..+1.32]
       3) 2×R            [cost=2.50, цели 2.60–3.19 (или >=2.60 если нет R-1) -> профит +0.10..+0.69]
@@ -1201,9 +1201,17 @@ def _build_profitable_combo_blueprints(
         units.sort(key=lambda u: (usage_today.get(str(u.get("cardId") or ""), 0), str(u.get("cardId") or "")))
         return units
 
+    higher_rank_map = {v: k for k, v in LOWER_RANK_MAP.items()}
+
     for rank in reversed(SEARCHABLE_RANKS):  # S -> A -> B -> C -> D
         p_same = _sorted_pool(rank)
         if not p_same:
+            continue
+        # Защита расколотых доноров v65.0: если есть старший ранг на шаг выше (например S),
+        # а текущего ранга (например A) всего 1–2 карты — бережём их строго как доплату для старшего ранга
+        # (1×S + 1×A / 2×S + 1×A) и НЕ тратим отдельно как 2×A, чтобы раскол никогда не ушёл в минус!
+        hi_r = higher_rank_map.get(rank)
+        if hi_r and hi_r in SEARCHABLE_RANKS and len(fodder_units.get(hi_r) or []) >= 1 and len(p_same) <= 2:
             continue
         low1_r = LOWER_RANK_MAP.get(rank)
         low2_r = LOWER2_RANK_MAP.get(rank)
@@ -1815,7 +1823,7 @@ async def background_scheduler_loop(q: asyncio.Queue, deadline: float) -> None:
                     await q.put(("auto_wave", ""))
                 continue
 
-        # Тихий режим v64.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
+        # Тихий режим v65.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
 
 
 async def run_silent_monitor() -> None:
