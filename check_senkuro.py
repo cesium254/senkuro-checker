@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Senkuro Smart Auto-Trade & Bank Assistant v65.0
+Senkuro Smart Auto-Trade & Bank Assistant v66.0
 -----------------------------------------------
 - Рабочее окно авто-обменов: 09:00–18:00 по Киеву (ZoneInfo("Europe/Kyiv"), авто зимнее/летнее время).
 - Ультра-экономный расход украинского резидентского прокси (< 0.5 МБ/день):
@@ -54,7 +54,7 @@ socket.getaddrinfo = _ipv4_only_getaddrinfo
 # 1. КОНФИГУРАЦИЯ
 # ==============================================================================
 
-APP_VERSION_TAG = "v65.0"
+APP_VERSION_TAG = "v66.0"
 APP_HEADER_VERSION = "2.2.1"
 GRAPHQL_API_URL = "https://api.senkuro.com/graphql"
 
@@ -1166,7 +1166,7 @@ async def send_profitable_card_to_bank(card_id: str) -> None:
 
 
 async def check_and_notify_new_profitable_cards(my_data: dict[str, Any]) -> None:
-    """Тихий режим v65.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
+    """Тихий режим v66.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
     BANK_PENDING_CARDS.clear()
     for p_it in my_data["profitable"]:
         cid = p_it["cardId"]
@@ -1185,7 +1185,7 @@ def _build_profitable_combo_blueprints(
     usage_today: Counter,
 ) -> list[dict[str, Any]]:
     """
-    Математический оптимизатор v65.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
+    Математический оптимизатор v66.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
       1) 2×R + 1×(R-1)  [cost=2.92, цели >= 3.20 -> профит +0.28..+1.08, 3 карты за дорогую цель вроде 3.60!]
       2) 1×R + 1×(R-1)  [cost=1.67, цели 2.00–2.99 -> профит +0.33..+1.32]
       3) 2×R            [cost=2.50, цели 2.60–3.19 (или >=2.60 если нет R-1) -> профит +0.10..+0.69]
@@ -1207,7 +1207,7 @@ def _build_profitable_combo_blueprints(
         p_same = _sorted_pool(rank)
         if not p_same:
             continue
-        # Защита расколотых доноров v65.0: если есть старший ранг на шаг выше (например S),
+        # Защита расколотых доноров v66.0: если есть старший ранг на шаг выше (например S),
         # а текущего ранга (например A) всего 1–2 карты — бережём их строго как доплату для старшего ранга
         # (1×S + 1×A / 2×S + 1×A) и НЕ тратим отдельно как 2×A, чтобы раскол никогда не ушёл в минус!
         hi_r = higher_rank_map.get(rank)
@@ -1546,8 +1546,13 @@ async def run_auto_trade_wave(manual_trigger: bool = False) -> None:
             else:
                 errs = t_res.get("errors") or []
                 err_m = errs[0].get("message", "") if errs else ""
+                err_low = err_m.lower()
                 log_debug(f"[AUTO TRADE WARN] {t_obj['user_slug']}: {err_m}")
-                if any(w in err_m.lower() for w in ("too many", "a lot of trades", "limit", "много", "rate")):
+                if any(w in err_low for w in ("locked", "don't have", "doesn't have", "not found", "заблок", "нет карт")):
+                    db["targets"].pop(t_key, None)
+                    db["sent_trades"][t_key] = time.time()
+                    log_debug(f"[TARGET PRUNED] Удалил неактуальную цель {t_obj['user_slug']} ({t_obj['card_name']}).")
+                if any(w in err_low for w in ("too many", "a lot of trades", "limit", "много", "rate")):
                     st["rate_limit_until"] = time.time() + RATE_LIMIT_RETRY_SEC
                     log_debug("[AUTO TRADE LIMIT] Сайт вернул лимит — повторная проверка через 10 мин.")
                     hit_rate_limit = True
@@ -1823,7 +1828,7 @@ async def background_scheduler_loop(q: asyncio.Queue, deadline: float) -> None:
                     await q.put(("auto_wave", ""))
                 continue
 
-        # Тихий режим v65.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
+        # Тихий режим v66.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
 
 
 async def run_silent_monitor() -> None:
