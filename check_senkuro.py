@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Senkuro Smart Auto-Trade & Bank Assistant v67.0
+Senkuro Smart Auto-Trade & Bank Assistant v68.0
 -----------------------------------------------
 - Рабочее окно авто-обменов: 09:00–18:00 по Киеву (ZoneInfo("Europe/Kyiv"), авто зимнее/летнее время).
 - Ультра-экономный расход украинского резидентского прокси (< 0.5 МБ/день):
@@ -54,7 +54,7 @@ socket.getaddrinfo = _ipv4_only_getaddrinfo
 # 1. КОНФИГУРАЦИЯ
 # ==============================================================================
 
-APP_VERSION_TAG = "v67.0"
+APP_VERSION_TAG = "v68.0"
 APP_HEADER_VERSION = "2.2.1"
 GRAPHQL_API_URL = "https://api.senkuro.com/graphql"
 
@@ -1166,7 +1166,7 @@ async def send_profitable_card_to_bank(card_id: str) -> None:
 
 
 async def check_and_notify_new_profitable_cards(my_data: dict[str, Any]) -> None:
-    """Тихий режим v67.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
+    """Тихий режим v68.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
     BANK_PENDING_CARDS.clear()
     for p_it in my_data["profitable"]:
         cid = p_it["cardId"]
@@ -1185,7 +1185,7 @@ def _build_profitable_combo_blueprints(
     usage_today: Counter,
 ) -> list[dict[str, Any]]:
     """
-    Математический оптимизатор v67.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
+    Математический оптимизатор v68.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
       1) 2×R + 1×(R-1)  [cost=2.92, цели >= 3.20 -> профит +0.28..+1.08, 3 карты за дорогую цель вроде 3.60!]
       2) 1×R + 1×(R-1)  [cost=1.67, цели 2.00–2.99 -> профит +0.33..+1.32]
       3) 2×R            [cost=2.50, цели 2.60–3.19 (или >=2.60 если нет R-1) -> профит +0.10..+0.69]
@@ -1207,7 +1207,7 @@ def _build_profitable_combo_blueprints(
         p_same = _sorted_pool(rank)
         if not p_same:
             continue
-        # Защита расколотых доноров v67.0: если есть старший ранг на шаг выше (например S),
+        # Защита расколотых доноров v68.0: если есть старший ранг на шаг выше (например S),
         # а текущего ранга (например A) всего 1–2 карты — бережём их строго как доплату для старшего ранга
         # (1×S + 1×A / 2×S + 1×A) и НЕ тратим отдельно как 2×A, чтобы раскол никогда не ушёл в минус!
         hi_r = higher_rank_map.get(rank)
@@ -1564,6 +1564,118 @@ async def run_auto_trade_wave(manual_trigger: bool = False) -> None:
                 if cid:
                     usage_today[cid] += 1
 
+    # 5. Добивка оставшихся слотов (v68.0): если в первом проходе часть связок (напр. 2×S >=2.60) дала 0 целей
+    #    и остались свободные слоты (напр. отправилось 5/9), НЕ выходим с 5/9 — пересчитываем следующую пару
+    #    для рабочей связки, при нехватке целей сразу досканируем и добиваем волну до конца!
+    if sent_count < remaining_slots and not STOP_FLAG and not hit_rate_limit:
+        need_more = remaining_slots - sent_count
+        pass2_bps = _build_profitable_combo_blueprints(fodder_units, usage_today)
+        # Предпочитаем связки с широким рабочим диапазоном (1+low1, 1+2low2, 1+low2), где реально есть цели
+        preferred_order = sorted(
+            pass2_bps,
+            key=lambda b: (0 if b["kind"] in ("1+low1", "1+2low2", "1+low2") else 1, -b["base_score"]),
+        )
+        for bp2 in preferred_order:
+            if sent_count >= remaining_slots or STOP_FLAG or hit_rate_limit:
+                break
+            need_more = remaining_slots - sent_count
+            rank2 = bp2["rank"]
+            bp2_targets = [
+                (k, t) for k, t in fresh_targets
+                if t.get("rank") == rank2
+                and bp2["min_net"] <= float(t.get("net_price") or 0) <= bp2["max_net"]
+                and t.get("user_id") not in used_user_ids_wave
+                and k not in db.get("sent_trades", {})
+            ]
+            if len(bp2_targets) < need_more:
+                log_debug(f"[FILL SCAN] Добиваю {need_more} слотов для {bp2['desc']} ({bp2['min_net']:.2f}–{bp2['max_net']:.2f}), в базе {len(bp2_targets)}...")
+                await scan_cards_batch_into_db(
+                    [rank2],
+                    max_cards_to_scan=16,
+                    stop_when_found=need_more - len(bp2_targets),
+                    min_net=bp2["min_net"],
+                    max_net=bp2["max_net"],
+                )
+                db = load_trade_db()
+                fresh_targets = _load_fresh(db)
+                bp2_targets = [
+                    (k, t) for k, t in fresh_targets
+                    if t.get("rank") == rank2
+                    and bp2["min_net"] <= float(t.get("net_price") or 0) <= bp2["max_net"]
+                    and t.get("user_id") not in used_user_ids_wave
+                    and k not in db.get("sent_trades", {})
+                ]
+            if not bp2_targets:
+                continue
+
+            random.shuffle(bp2_targets)
+            bp2_targets.sort(key=lambda x: float(x[1].get("net_price") or 0) - bp2["cost"], reverse=True)
+            offer_units2 = bp2["offer"]
+            offer_payload2 = _compress_offer_units(offer_units2)
+            offer_names2 = " + ".join(u.get("name", "?") for u in offer_units2)
+            batch2_sent = 0
+
+            for t_key, t_obj in bp2_targets:
+                if sent_count >= remaining_slots or STOP_FLAG:
+                    break
+                if t_obj["user_id"] in used_user_ids_wave:
+                    continue
+                if sent_count > 0:
+                    await asyncio.sleep(random.uniform(22.0, 48.0))
+                t_res = await asyncio.to_thread(
+                    direct_ua_gql_call,
+                    GQL_SUGGEST_CARD_TRADE,
+                    {
+                        "input": {
+                            "userId": t_obj["user_id"],
+                            "offer": offer_payload2,
+                            "request": [{"cardId": t_obj["card_id"], "modifier": 0, "quantity": 1}],
+                            "description": [],
+                        }
+                    },
+                    "suggestCardTrade",
+                )
+                if _check_and_alert_token_error(t_res):
+                    hit_rate_limit = True
+                    break
+                if ((t_res.get("data") or {}).get("suggestCardTrade") or {}).get("success"):
+                    sent_count += 1
+                    batch2_sent += 1
+                    used_user_ids_wave.add(t_obj["user_id"])
+                    recent_ts.append(time.time())
+                    db["sent_trades"][t_key] = time.time()
+                    u_slug = t_obj["user_slug"]
+                    u_link = f"<a href='https://senkuro.com/users/{u_slug}'>{u_slug}</a>"
+                    net_p = float(t_obj.get("net_price") or 0)
+                    est_prof = net_p - bp2["cost"]
+                    sent_logs.append(
+                        f"• <b>{bp2['desc']}</b> ({offer_names2}) ➡️ {RANK_BADGE.get(rank2, rank2)} «{t_obj['card_name']}» "
+                        f"(<b>{net_p:.2f}</b>, +{est_prof:.2f}) у {u_link}"
+                    )
+                    log_debug(
+                        f"[AUTO TRADE OK] [Добивка] {bp2['desc']} [{offer_names2}] -> "
+                        f"{u_slug} ({t_obj['card_name']} {net_p:.2f}, профит +{est_prof:.2f})"
+                    )
+                else:
+                    errs = t_res.get("errors") or []
+                    err_m = errs[0].get("message", "") if errs else ""
+                    err_low = err_m.lower()
+                    log_debug(f"[AUTO TRADE WARN] {t_obj['user_slug']}: {err_m}")
+                    if any(w in err_low for w in ("locked", "don't have", "doesn't have", "not found", "заблок", "нет карт")):
+                        db["targets"].pop(t_key, None)
+                        db["sent_trades"][t_key] = time.time()
+                        log_debug(f"[TARGET PRUNED] Удалил неактуальную цель {t_obj['user_slug']} ({t_obj['card_name']}).")
+                    if any(w in err_low for w in ("too many", "a lot of trades", "limit", "много", "rate")):
+                        st["rate_limit_until"] = time.time() + RATE_LIMIT_RETRY_SEC
+                        log_debug("[AUTO TRADE LIMIT] Сайт вернул лимит — повторная проверка через 10 мин.")
+                        hit_rate_limit = True
+                        break
+            if batch2_sent > 0:
+                for u in offer_units2:
+                    cid = str(u.get("cardId") or "")
+                    if cid:
+                        usage_today[cid] += 1
+
     save_trade_db(db)
     st["recent_trade_ts"] = recent_ts[-30:]
     st["usage_today_date"] = today_kyiv
@@ -1828,7 +1940,7 @@ async def background_scheduler_loop(q: asyncio.Queue, deadline: float) -> None:
                     await q.put(("auto_wave", ""))
                 continue
 
-        # Тихий режим v67.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
+        # Тихий режим v68.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
 
 
 async def run_silent_monitor() -> None:
