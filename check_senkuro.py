@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Senkuro Smart Auto-Trade & Bank Assistant v68.0
+Senkuro Smart Auto-Trade & Bank Assistant v69.0
 -----------------------------------------------
 - Рабочее окно авто-обменов: 09:00–18:00 по Киеву (ZoneInfo("Europe/Kyiv"), авто зимнее/летнее время).
 - Ультра-экономный расход украинского резидентского прокси (< 0.5 МБ/день):
@@ -54,7 +54,7 @@ socket.getaddrinfo = _ipv4_only_getaddrinfo
 # 1. КОНФИГУРАЦИЯ
 # ==============================================================================
 
-APP_VERSION_TAG = "v68.0"
+APP_VERSION_TAG = "v69.0"
 APP_HEADER_VERSION = "2.2.1"
 GRAPHQL_API_URL = "https://api.senkuro.com/graphql"
 
@@ -594,15 +594,37 @@ mutation cancelCardTrade($input: CancelCardTradeInput!) {
 """
 
 
+def _build_proxy_candidates(raw_proxy: str) -> list[str]:
+    """
+    Возвращает основной прокси + 2 резервных порта Node Proxy (если формат вида host:10000:..._s_0:pass),
+    чтобы при зависании или 407 на одном порту бот сам переключался на соседний порт из того же пакета.
+    """
+    primary = parse_proxy_url(raw_proxy)
+    if not primary:
+        return []
+    out = [primary]
+    m_port = re.search(r"@([^:]+):(\d+)$", primary)
+    m_sess = re.search(r"_s_(\d+):", primary)
+    if m_port and m_sess:
+        base_port = int(m_port.group(2))
+        base_sess = int(m_sess.group(1))
+        for delta in (1, 2):
+            alt = re.sub(r"_s_\d+:", f"_s_{base_sess + delta}:", primary, count=1)
+            alt = re.sub(r"@([^:]+):\d+$", rf"@:{base_port + delta}", alt, count=1)
+            if alt not in out:
+                out.append(alt)
+    return out
+
+
 def direct_ua_gql_call(query: str, variables: dict, op_name: str) -> dict:
     """
     Отправляет голый GraphQL-запрос от имени cesium254 строго через украинский резидентский прокси
-    (UKRAINE_PROXY_URL) и SENKURO_MAIN_TOKEN. Вес 1 запроса ~5-10 КБ!
+    (UKRAINE_PROXY_URL) с авто-фоллбэком по соседним портам Node Proxy при 407/таймауте.
     """
     if not SENKURO_MAIN_TOKEN:
         return {"errors": [{"message": "NO_TOKEN"}]}
-    proxy_url = parse_proxy_url(UKRAINE_PROXY_RAW)
-    if not proxy_url:
+    candidates = _build_proxy_candidates(UKRAINE_PROXY_RAW)
+    if not candidates:
         return {"errors": [{"message": "NO_UA_PROXY"}]}
 
     token_hdr = SENKURO_MAIN_TOKEN if SENKURO_MAIN_TOKEN.startswith("Bearer ") else f"Bearer {SENKURO_MAIN_TOKEN}"
@@ -618,6 +640,7 @@ def direct_ua_gql_call(query: str, variables: dict, op_name: str) -> dict:
     payload = json.dumps({"query": query, "variables": variables, "operationName": op_name}).encode("utf-8")
     last_err = ""
     for attempt in range(1, 4):
+        proxy_url = candidates[(attempt - 1) % len(candidates)]
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
         req = urllib.request.Request(GRAPHQL_API_URL, data=payload, headers=headers, method="POST")
         try:
@@ -639,6 +662,20 @@ def direct_ua_gql_call(query: str, variables: dict, op_name: str) -> dict:
 def _check_and_alert_token_error(res: dict) -> bool:
     errs = res.get("errors") or []
     err_txt = " ".join(str(e.get("message") or "") for e in errs if isinstance(e, dict)).lower()
+    if "407" in err_txt or "proxy authentication" in err_txt:
+        st = load_auto_state()
+        st["rate_limit_until"] = time.time() + 30 * 60
+        if time.time() - float(st.get("proxy407_warned_ts") or 0) > 3 * 3600:
+            st["proxy407_warned_ts"] = time.time()
+            send_tg_message(
+                "⚠️ <b>Прокси вернул ошибку 407 (Proxy Authentication Required) на всех резервных портах!</b>\n"
+                "Проверьте баланс/срок пакета в боте <b>NODE Proxy</b> (или обновите секрет <code>UKRAINE_PROXY_URL</code> в GitHub). "
+                "Бот поставил паузу 30 мин, чтобы не крутить пустые ошибки.",
+                add_keyboard=True,
+            )
+        save_auto_state(st)
+        log_debug("[PROXY 407 STOP] Остановил волну на 30 мин из-за 407 Proxy Authentication Required.")
+        return True
     if any(w in err_txt for w in ("unauthorized", "unauthenticated", "401", "invalid token", "expired")):
         st = load_auto_state()
         if time.time() - float(st.get("token_warned_ts") or 0) > 6 * 3600:
@@ -1166,7 +1203,7 @@ async def send_profitable_card_to_bank(card_id: str) -> None:
 
 
 async def check_and_notify_new_profitable_cards(my_data: dict[str, Any]) -> None:
-    """Тихий режим v68.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
+    """Тихий режим v69.0: не шлёт пуши в Telegram днём и ночью. Просто обновляет кэш выгодных карт для вечерней кнопки '🃏 Мои карты' -> '🏦 Отправить всё в банк'."""
     BANK_PENDING_CARDS.clear()
     for p_it in my_data["profitable"]:
         cid = p_it["cardId"]
@@ -1185,7 +1222,7 @@ def _build_profitable_combo_blueprints(
     usage_today: Counter,
 ) -> list[dict[str, Any]]:
     """
-    Математический оптимизатор v68.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
+    Математический оптимизатор v69.0 (НИКАКИХ бессмысленных 1-в-1, всегда 2–3 карты в предложении):
       1) 2×R + 1×(R-1)  [cost=2.92, цели >= 3.20 -> профит +0.28..+1.08, 3 карты за дорогую цель вроде 3.60!]
       2) 1×R + 1×(R-1)  [cost=1.67, цели 2.00–2.99 -> профит +0.33..+1.32]
       3) 2×R            [cost=2.50, цели 2.60–3.19 (или >=2.60 если нет R-1) -> профит +0.10..+0.69]
@@ -1207,7 +1244,7 @@ def _build_profitable_combo_blueprints(
         p_same = _sorted_pool(rank)
         if not p_same:
             continue
-        # Защита расколотых доноров v68.0: если есть старший ранг на шаг выше (например S),
+        # Защита расколотых доноров v69.0: если есть старший ранг на шаг выше (например S),
         # а текущего ранга (например A) всего 1–2 карты — бережём их строго как доплату для старшего ранга
         # (1×S + 1×A / 2×S + 1×A) и НЕ тратим отдельно как 2×A, чтобы раскол никогда не ушёл в минус!
         hi_r = higher_rank_map.get(rank)
@@ -1564,7 +1601,10 @@ async def run_auto_trade_wave(manual_trigger: bool = False) -> None:
                 if cid:
                     usage_today[cid] += 1
 
-    # 5. Добивка оставшихся слотов (v68.0): если в первом проходе часть связок (напр. 2×S >=2.60) дала 0 целей
+    # Сохраняем sent_trades из 1-го прохода на диск ДО запуска добивки, чтобы load_trade_db() не стёр их!
+    save_trade_db(db)
+
+    # 5. Добивка оставшихся слотов (v69.0): если в первом проходе часть связок (напр. 2×S >=2.60) дала 0 целей
     #    и остались свободные слоты (напр. отправилось 5/9), НЕ выходим с 5/9 — пересчитываем следующую пару
     #    для рабочей связки, при нехватке целей сразу досканируем и добиваем волну до конца!
     if sent_count < remaining_slots and not STOP_FLAG and not hit_rate_limit:
@@ -1588,6 +1628,7 @@ async def run_auto_trade_wave(manual_trigger: bool = False) -> None:
                 and k not in db.get("sent_trades", {})
             ]
             if len(bp2_targets) < need_more:
+                save_trade_db(db)
                 log_debug(f"[FILL SCAN] Добиваю {need_more} слотов для {bp2['desc']} ({bp2['min_net']:.2f}–{bp2['max_net']:.2f}), в базе {len(bp2_targets)}...")
                 await scan_cards_batch_into_db(
                     [rank2],
@@ -1940,7 +1981,7 @@ async def background_scheduler_loop(q: asyncio.Queue, deadline: float) -> None:
                     await q.put(("auto_wave", ""))
                 continue
 
-        # Тихий режим v68.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
+        # Тихий режим v69.0: 20-минутный мониторинг и пуши отключены — пользователь сам проверяет вечером через '🃏 Мои карты'.
 
 
 async def run_silent_monitor() -> None:
